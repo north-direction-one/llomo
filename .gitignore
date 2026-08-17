@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 models/
 .pytest_cache/
+# Deployment configuration — .env.example is the tracked template.
+.env

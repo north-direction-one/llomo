@@ -1,13 +1,35 @@
 # llomo
 
-A **CPU-first, vLLM-style inference server built around llama.cpp**.
+**GPU-class serving. CPU-class hardware.**
 
-vLLM's serving ideas — continuous batching, paged KV cache, prefix caching, a
-smart scheduler — tuned to run well on weak, CPU-only machines, while scaling up
-the same engine across the whole hardware range: partial GPU offload on a small
-card, full offload on a high-end GPU, and multi-GPU splits. The heavy lifting
-(the model math) is done by [llama.cpp](https://github.com/ggerganov/llama.cpp)
-via `llama-cpp-python`; llomo is the serving engine layered on top.
+Your model shouldn't need a $2/hr GPU to answer three people at once. llomo is
+an inference server that squeezes real concurrency out of ordinary CPU boxes —
+the 2-vCPU VPS you already pay for. Point it at a `.gguf` and it serves chat,
+embeddings, and reranking behind one HTTP API, streaming, with metrics. One
+command to start. No CUDA, no cluster, no rewrite.
+
+Continuous batching, a paged KV cache, prefix caching and a real scheduler —
+tuned for weak, CPU-only machines, and the same engine scales straight up the
+hardware range: partial GPU offload on a small card, full offload on a high-end
+GPU, multi-GPU splits.
+
+llomo is a serving engine, not an inference engine.
+[llama.cpp](https://github.com/ggerganov/llama.cpp) does the model math, via
+`llama-cpp-python`; llomo decides which tokens from which requests go into each
+`llama_decode` call. That's what turns a single-user runtime into something that
+holds many concurrent requests on 2–4 vCPUs with no GPU. About 4.4k lines of
+source against 1.4k lines of tests, and the tests run without a model via a fake
+runner — the right call for a scheduler.
+
+llama.cpp exposes per-sequence KV storage, not block-level access, so the prefix
+cache can't stash blocks. Instead a finished sequence donates its lane — trim the
+decode tail, pin the prompt blocks, hand the whole thing over. Zero copy on
+insert; a matching request reuses it via `llama_kv_seq_cp`. That's where
+206s → 27s on a shared 4776-token prefix comes from.
+
+Failure modes are documented, not hidden: `swa_full` shifts 2 of 8 answers on
+gemma3-1b, and a partial `seq_cp` aborts the process on the sliced KV layout.
+Prefix caching ships off by default because of it.
 
 ## Quick start
 
@@ -27,6 +49,47 @@ Use your own model / settings via environment variables:
 
 ```bash
 LLOMO_MODEL=models/gemma2-2b.gguf LLOMO_PORT=9000 LLOMO_N_CTX=4096 ./start.sh
+```
+
+## Docker
+
+```bash
+docker compose up -d
+```
+
+One image, three roles — which one a container plays is decided purely by
+environment variables, so the same build serves all three:
+
+| service | port | endpoint | model |
+| --- | --- | --- | --- |
+| `llomo` | 8000 | `/chat`, `/generate` | every `.gguf` in the volume, by name |
+| `llomo-embed` | 8001 | `/embed` | `nomic-embed-text-v1.5` |
+| `llomo-rerank` | 8003 | `/rerank` | `bge-reranker-v2-m3` |
+
+The weights are not baked into the image. A `models` init container downloads
+them into a shared volume and exits; the three servers wait on it completing,
+so none of them ever starts against a half-downloaded `.gguf`. It's idempotent
+and resumable — a re-run is a handful of HEAD requests, and an interrupted
+multi-GB download picks up where it stopped. The volume survives
+`docker compose down`; only `down -v` throws the weights away.
+
+Only the generation default is loaded at startup. Embedding and reranking map
+their model on the first `/embed` or `/rerank`, so those two containers idle at
+the cost of a Python process.
+
+Configuration is optional — every value has a working default. Copy
+`.env.example` to `.env` to override ports, context sizes, the default model,
+or the CPU budget. Ports bind to `127.0.0.1` by default; set `LLOMO_BIND` to
+expose them.
+
+To use these servers from another compose stack, reach them over the network by
+service name rather than through the published ports:
+
+```yaml
+environment:
+  LLOMO_BASE_URL: http://llomo:8000
+  EMBEDDING_BASE_URL: http://llomo-embed:8001
+  RERANK_BASE_URL: http://llomo-rerank:8003
 ```
 
 ## Multi-model serving
@@ -131,7 +194,7 @@ HTTP request ─▶ AsyncLLMEngine ─▶ (engine thread) LLMEngine.step()
   prefill chunks) into a single `llama_decode`. (`engine/llm_engine.py`,
   `engine/model_runner.py`)
 - **Paged KV cache** — `BlockManager` divides the context into fixed-size blocks
-  with admission control, modelling vLLM's PagedAttention over llama.cpp's
+  with admission control, bringing paged-attention bookkeeping to llama.cpp's
   per-sequence KV storage. (`engine/block_manager.py`)
 - **Prefix caching** — finished sequences donate their lane to a longest-prefix
   cache; matching requests reuse it via `llama_kv_seq_cp`.
@@ -309,5 +372,7 @@ hot-swap, idle model eviction.
 
 ## License
 
-Proprietary — all rights reserved. No license to use, copy, modify, or
-distribute this software is granted. See `LICENSE`.
+MIT — use it, ship it, sell it. Just keep the copyright notice. See `LICENSE`.
+
+The same license [llama.cpp](https://github.com/ggerganov/llama.cpp) and
+`llama-cpp-python` use, so nothing in the stack pulls in stricter terms.

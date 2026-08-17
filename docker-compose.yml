@@ -1,0 +1,172 @@
+# llomo — the three serving roles, one command.
+#
+#   git clone … && cd llomo && docker compose up -d
+#
+# That builds one image, downloads the GGUF weights into a volume, and serves
+# generation on :8000, embeddings on :8001 and reranking on :8003. Re-running
+# it is safe: downloads resume, and present weights are never re-fetched.
+#
+# Configuration is optional — every value below has a working default. Copy
+# .env.example to .env to override any of them.
+
+# Pinned rather than derived from the directory name, which decides the prefix
+# on every volume: cloning into "llomo-server" instead of "llomo" would
+# otherwise look like a brand new, empty models volume and re-download ~7GB.
+name: llomo
+
+services:
+  # ── Model weights ───────────────────────────────────────────────────
+  # An init container, not a service: it fills the shared `models` volume and
+  # exits. Everything that needs weights waits for it to exit successfully, so
+  # no server ever starts against a half-downloaded .gguf.
+  models:
+    build:
+      context: ./scripts
+    container_name: llomo-models
+    environment:
+      MODELS_DIR: /models
+    volumes:
+      - models:/models
+    restart: 'no'
+
+  # ── Generation ──────────────────────────────────────────────────────
+  # Serves every .gguf in the volume by name on POST /chat and /generate.
+  # Only the default is loaded at startup; the rest load on first request.
+  llomo:
+    build:
+      context: .
+    image: llomo
+    container_name: llomo
+    restart: unless-stopped
+    depends_on:
+      models:
+        condition: service_completed_successfully
+    environment:
+      LLOMO_PORT: 8000
+      LLOMO_MODELS_DIR: /models
+      # Loaded eagerly at startup and used for any request that doesn't name a
+      # model. Others in /models load lazily on first request.
+      LLOMO_LOAD_DEFAULT_MODEL: ${LLOMO_DEFAULT_MODEL:-gemma4-e2b-it-qat}
+      # One generation model resident at a time. Anything else that gets
+      # requested evicts the idle one rather than being added to it, so RAM
+      # stays sized for one model no matter how many .gguf files are in the
+      # volume. Concurrency comes from LLOMO_MAX_NUM_SEQS below — lanes over
+      # one copy of the weights — not from loading the model twice.
+      LLOMO_MAX_LOADED_MODELS: ${LLOMO_MAX_LOADED_MODELS:-1}
+      # On here, off in llomo's own defaults. On a sliding-window model it
+      # needs `swa_full` (auto-enabled), which costs KV memory and can shift
+      # logits on a small model — so verify it against the model you actually
+      # serve before trusting it. Measured on gemma4-e2b-it-qat: 8 questions
+      # over one 4776-token shared prefix returned identical answers with it
+      # on and off, reusing 33488 prompt tokens instead of re-prefilling them
+      # — 206s down to 27s. The same probe on gemma3-1b-it shifted 2 of 8
+      # answers. Re-check when the default model changes.
+      LLOMO_PREFIX_CACHING: ${LLOMO_PREFIX_CACHING:-1}
+      LLOMO_N_CTX: ${LLOMO_N_CTX:-16384}
+      LLOMO_MAX_NUM_SEQS: ${LLOMO_MAX_NUM_SEQS:-4}
+      LLOMO_N_GPU_LAYERS: ${LLOMO_N_GPU_LAYERS:-0}
+      # Normally leave empty: `cpus` below already tells llomo how much machine
+      # it has, and it sizes its thread pool from that. Set this only to
+      # override that count for a fixed CPU budget.
+      LLOMO_N_THREADS: ${LLOMO_N_THREADS:-}
+      # Decode is memory-bandwidth bound and peaks on fewer threads than
+      # prefill; llomo derives it from the above. Override to measure.
+      LLOMO_N_THREADS_DECODE: ${LLOMO_N_THREADS_DECODE:-}
+    # Cap the CPU llomo may take. Not (only) about being polite: llama.cpp
+    # keeps every worker thread spinning for the whole of a decode, so an
+    # unbounded container pins nearly the whole machine and everything else
+    # competes for what's left. It is also how llomo sizes its thread pool: it
+    # reads this container's cgroup quota, so one number configures both.
+    #
+    # 6 leaves headroom on a development machine and is a no-op on a 2-4 vCPU
+    # VPS (a quota above what exists doesn't bind). Raise it on a dedicated box
+    # that has nothing else to do.
+    cpus: ${LLOMO_CPUS:-6}
+    volumes:
+      - models:/models:ro
+    ports:
+      # Loopback-only by default: put a reverse proxy in front of it, or set
+      # LLOMO_BIND=0.0.0.0 to expose it directly.
+      - '${LLOMO_BIND:-127.0.0.1}:${LLOMO_PORT:-8000}:8000'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8000/health']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Generous: the default model is a multi-GB file being read off disk and
+      # mapped before the server answers anything.
+      start_period: 300s
+
+  # ── Embeddings ──────────────────────────────────────────────────────
+  llomo-embed:
+    # Same context and tag as `llomo` above, so this is the identical image
+    # built once — declared rather than inherited, because a bare `image:` on a
+    # tag that doesn't exist yet sends compose looking for it in a registry.
+    build:
+      context: .
+    image: llomo
+    container_name: llomo-embed
+    restart: unless-stopped
+    depends_on:
+      models:
+        condition: service_completed_successfully
+    environment:
+      LLOMO_EMBEDDING: '1'
+      LLOMO_MODEL: /models/nomic-embed-text-v1.5.f16.gguf
+      LLOMO_PORT: 8001
+      # Longest single text this instance will embed. Without it the
+      # generation default (16384) is inherited and sizes the compute buffer
+      # accordingly — 1232 MiB instead of 98 MiB, and measurably slower.
+      # nomic-embed-text-v1.5 was trained at 2048; the runner clamps to the
+      # model's own limit anyway, this just makes the intent explicit.
+      LLOMO_N_CTX: ${EMBEDDING_N_CTX:-2048}
+      LLOMO_N_GPU_LAYERS: ${LLOMO_N_GPU_LAYERS:-0}
+    volumes:
+      - models:/models:ro
+    ports:
+      - '${LLOMO_BIND:-127.0.0.1}:${EMBEDDING_PORT:-8001}:8001'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8001/health']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Short: nothing is loaded at boot, so the process answers /health
+      # immediately and the model is mapped by the first /embed instead.
+      start_period: 20s
+
+  # ── Reranking ───────────────────────────────────────────────────────
+  llomo-rerank:
+    build:
+      context: .
+    image: llomo
+    container_name: llomo-rerank
+    restart: unless-stopped
+    depends_on:
+      models:
+        condition: service_completed_successfully
+    environment:
+      LLOMO_RERANKING: '1'
+      LLOMO_MODEL: /models/bge-reranker-v2-m3-Q8_0.gguf
+      LLOMO_PORT: 8003
+      # Longest (query + document) pair. bge-reranker-v2-m3 allows 8192, but a
+      # typical RAG pair is a query plus one chunk, so 2048 covers it with room
+      # to spare and keeps the compute buffer small. Raise it if you ever
+      # rerank whole documents.
+      LLOMO_N_CTX: ${RERANK_N_CTX:-2048}
+      LLOMO_N_GPU_LAYERS: ${LLOMO_N_GPU_LAYERS:-0}
+    volumes:
+      - models:/models:ro
+    ports:
+      - '${LLOMO_BIND:-127.0.0.1}:${RERANK_PORT:-8003}:8003'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8003/health']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # See llomo-embed: nothing loads until the first /rerank.
+      start_period: 20s
+
+volumes:
+  # The GGUF weights. Survives `docker compose down`; only `down -v` removes
+  # it, which means re-downloading everything.
+  models:

@@ -16,3 +16,8 @@ Dockerfile
 README.md
 features.md
 start-llomo.command
+# The models init container builds from ./scripts with its own context.
+scripts
+docker-compose.yml
+.env
+.env.example
