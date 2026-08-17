@@ -1,0 +1,18 @@
+.venv
+.venv-test
+__pycache__
+**/__pycache__
+*.pyc
+.pytest_cache
+# Weights come from the shared `models` volume at runtime, never the image.
+models
+tests
+bench
+.claude
+.git
+.gitignore
+Dockerfile
+.dockerignore
+README.md
+features.md
+start-llomo.command

@@ -1,0 +1,7 @@
+# Web server + validation. llama-cpp-python is installed separately by start.sh
+# because it needs a dedicated wheel index (and a possible source build).
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+psutil>=5.9
+jinja2>=3.1

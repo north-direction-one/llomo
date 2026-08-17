@@ -1,0 +1,43 @@
+Copyright (c) 2026 Mainless. All Rights Reserved.
+
+This software, including all associated source code, documentation, assets,
+and other materials contained in this repository (the "Software"), is the
+proprietary and confidential property of the copyright holder.
+
+NO LICENSE IS GRANTED. No part of the Software may be copied, reproduced,
+distributed, republished, downloaded, displayed, posted, transmitted,
+modified, adapted, translated, reverse engineered, decompiled, disassembled,
+sublicensed, sold, rented, leased, or otherwise used or exploited in any form
+or by any means, electronic, mechanical, photocopying, recording, or
+otherwise, in whole or in part, without the prior express written permission
+of the copyright holder.
+
+No license, right, title, or interest in the Software — including any patent,
+copyright, trade secret, or trademark right — is granted to any person or
+entity, whether by implication, estoppel, course of dealing, or otherwise,
+except as may be expressly agreed in a separate written agreement signed by
+the copyright holder. Making the Software, or any part of it, available in a
+public or shared location does not grant any such license or right, and no
+inference of permission may be drawn from such availability.
+
+Use of the Software to train, fine-tune, evaluate, or otherwise develop any
+machine learning model, and inclusion of the Software in any dataset or corpus
+for that purpose, is expressly prohibited.
+
+Unauthorized copying, use, modification, distribution, or disclosure of the
+Software, via any medium, is strictly prohibited and may result in civil and
+criminal penalties to the fullest extent permitted by law.
+
+The Software depends on, and is designed to interoperate with, third-party
+components that are distributed under their own separate license terms. Those
+components are not covered by this license, and nothing here enlarges or
+restricts the rights granted by their respective licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+All rights not expressly granted herein are reserved by the copyright holder.
